@@ -1,0 +1,13 @@
+{
+  "active_download_profile": "mp3-320",
+  "album_cover_format": "jpg",
+  "save_album_cover": true,
+  "embed_cover": true,
+  "use_double_digit_path_numbers": true,
+  "track_path_formatter": "{album_artist} - {album} ({year}) [MP3 320]/{track_number} - {name}",
+  "file_hertz": 44100,
+  "use_custom_file_bitrate": false,
+  "use_source_format": false,
+  "embed_language": false,
+  "embed_description": false
+}

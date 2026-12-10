@@ -163,3 +163,8 @@ node_modules/
 # virtual environments and installed modules ignored, but commit these files.
 !api/uv.lock
 !ui/package-lock.json
+
+# App de escritorio (Tauri)
+desktop/vendor/
+desktop/src-tauri/target/
+desktop/src-tauri/gen/
