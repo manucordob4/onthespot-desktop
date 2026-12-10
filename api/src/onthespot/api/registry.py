@@ -184,6 +184,7 @@ from .tidal import (
     tidal_get_playlist_data,
 )
 from .youtube_music import (
+    youtube_music_get_album_track_ids,
     youtube_music_get_channel_track_ids,
     youtube_music_get_playlist_data,
 )
@@ -197,6 +198,7 @@ SERVICE_ALBUM_TRACK_ID_FUNCTIONS = {
     "soundcloud": soundcloud_get_album_track_ids,
     "spotify": spotify_get_album_track_ids,
     "tidal": tidal_get_album_track_ids,
+    "youtube_music": youtube_music_get_album_track_ids,  # Parche local
 }
 
 # Maps service → function(token, artist_id) → list[album_id]

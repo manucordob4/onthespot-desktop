@@ -330,11 +330,13 @@ def download_via_ytdlp_audio(item: QueueItem, item_metadata, service, item_id, t
         # item_url = item_metadata["item_url"]
         default_format = ".m4a"
         bitrate = "128k"
-        ydl_opts["format"] = "bestaudio"
+        # Parche local: preferir el AAC original (m4a) para poder guardarlo sin recodificar.
+        ydl_opts["format"] = "bestaudio[ext=m4a]/bestaudio"
         # needed for download
         ydl_opts["extractor_args"] = {
             "youtube": {
-                "player_client": ["mweb", "tv"],
+                # Parche local: mweb/tv ya no dan audio sin PO token; dejar los clientes por defecto de yt-dlp.
+                "player_client": ["default"],
             },
             "youtubepot-bgutilhttp": {
                 "base_url": [_bgutil_base_url()],

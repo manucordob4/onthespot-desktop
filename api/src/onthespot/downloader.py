@@ -662,7 +662,8 @@ class DownloadWorker:
 
         if item_type == "track":
             if target_format == temp_file_format.strip("."):
-                if target_bitrate == temp_file_bitrate.strip("k"):
+                # Parche local: comparar como texto (antes int vs str => siempre recodificaba).
+                if str(target_bitrate) == str(temp_file_bitrate).strip("k"):
                     force_bitrate = False
                 else:
                     force_bitrate = True

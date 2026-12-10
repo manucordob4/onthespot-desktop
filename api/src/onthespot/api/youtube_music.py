@@ -1,3 +1,5 @@
+from functools import lru_cache
+from urllib.parse import parse_qs, urlparse
 import json
 import os
 from hashlib import md5
@@ -168,11 +170,14 @@ def youtube_music_get_track_metadata(_, item_id, item):
         thumbnail_url = info_dict.get("thumbnails", [])[-1].get("url")
 
     info = {}
-    info["title"] = info_dict.get("title")
+    # Parche local: usar los datos musicales de YouTube Music (artista real, no el canal).
+    info["title"] = info_dict.get("track") or info_dict.get("title")
     album = info_dict.get("album")
-    info["album_name"] = album if album else info_dict.get("title")
-    info["artists"] = info_dict.get("channel")
-    info["album_artists"] = info_dict.get("channel")
+    info["album_name"] = album if album else info["title"]
+    artist_list = info_dict.get("artists") or ([info_dict["artist"]] if info_dict.get("artist") else [])
+    info["artists"] = (config.get("metadata_separator") or "; ").join(artist_list) if artist_list else info_dict.get("channel")
+    album_artist_list = info_dict.get("album_artists") or artist_list[:1]
+    info["album_artists"] = (config.get("metadata_separator") or "; ").join(album_artist_list) if album_artist_list else info["artists"]
     info["description"] = info_dict.get("description")
     # Commented thumbnails are periodically missing
     # info['image_url'] = info_dict.get('thumbnail')
@@ -190,7 +195,26 @@ def youtube_music_get_track_metadata(_, item_id, item):
     info["item_id"] = item_id
     if item.get("parent_category", "") == "album":
         info["track_number"] = item.get("playlist_number")
+        # Parche local: total de pistas y disco para las etiquetas
+        list_id = parse_qs(urlparse(item.get("item_url", "")).query).get("list", [""])[0]
+        if list_id:
+            try:
+                info["total_tracks"] = str(len(youtube_music_get_album_track_ids(None, list_id)))
+            except Exception as exc:
+                logger.warning("No se pudo obtener el total de pistas: %s", exc)
+        info["disc_number"] = "1"
+        info["total_discs"] = "1"
     return info
+
+
+@lru_cache(maxsize=64)
+def _youtube_music_album_ids(album_id):
+    return tuple(youtube_music_get_playlist_data(None, album_id)[2])
+
+
+def youtube_music_get_album_track_ids(_, album_id):
+    """Parche local: pistas de un álbum (lista OLAK5uy_) de YouTube Music."""
+    return list(_youtube_music_album_ids(album_id))
 
 
 def youtube_music_get_playlist_data(_, playlist_id):
@@ -205,7 +229,8 @@ def youtube_music_get_playlist_data(_, playlist_id):
         playlist_data = ytdl.extract_info(url, download=False)
 
     playlist_name = playlist_data.get("title")
-    playlist_by = playlist_data.get("channel")  # If null the item is an album
+    # Parche local: álbumes y listas automáticas no tienen canal; evitar None.
+    playlist_by = playlist_data.get("channel") or playlist_data.get("uploader") or ""
 
     track_ids = []
     for entry in playlist_data["entries"]:

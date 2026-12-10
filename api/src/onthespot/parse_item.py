@@ -184,6 +184,9 @@ class UrlMatcher:
         if match.group("channel_id"):
             return ("youtube_music", "artist", match.group("channel_id"))
         if match.group("playlist_id"):
+            # Parche local: las listas OLAK5uy_ son álbumes oficiales de YouTube Music.
+            if match.group("playlist_id").startswith("OLAK5uy_"):
+                return ("youtube_music", "album", match.group("playlist_id"))
             return ("youtube_music", "playlist", match.group("playlist_id"))
         return None
 

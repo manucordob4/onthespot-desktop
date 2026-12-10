@@ -857,12 +857,13 @@ def embed_metadata(item, metadata):
                     command += ["-metadata", f"tracknumber={value}"]
                     command += [
                         "-metadata",
-                        "tracktotal={}".format(metadata.get("total_tracks")),
+                        "tracktotal={}".format(metadata.get("total_tracks") or ""),
                     ]
                 else:
                     command += [
                         "-metadata",
-                        "track={}/{}".format(value, metadata.get("total_tracks")),
+                        # Parche local: sin total conocido, solo el número
+                        ("track={}/{}".format(value, metadata.get("total_tracks")) if metadata.get("total_tracks") else f"track={value}"),
                     ]
 
             elif key == "genre" and config.get("embed_genre"):
@@ -1053,6 +1054,12 @@ def set_music_thumbnail(filename, metadata):
         logger.error(f"Failed to download image: {e}")
         return
 
+    # Parche local: las miniaturas de YouTube son 16:9 con la portada cuadrada en el centro.
+    width, height = img.size
+    if height and width / height > 1.2:
+        left = (width - height) // 2
+        img = img.crop((left, 0, left + height, height))
+
     _save_image(img, image_path, format)
 
     if not config.get("raw_media_download"):
@@ -1121,7 +1128,11 @@ def _save_image(img, image_path, format):
     save_format = "jpeg" if format == "jpg" else format
 
     buf = BytesIO()
-    img.save(buf, format=save_format)
+    # Parche local: JPEG base (no progresivo) de alta calidad, compatible con reproductores HiFi
+    if save_format == "jpeg":
+        img.save(buf, format=save_format, quality=95, progressive=False)
+    else:
+        img.save(buf, format=save_format)
     buf.seek(0)
 
     with open(image_path, "wb") as cover:
@@ -1165,7 +1176,8 @@ def fix_mp3_metadata(filename):
     if "TXXX:TCMP" in id3:
         id3["TCMP"] = TCMP(encoding=3, text=id3["TXXX:TCMP"].text[0])
         del id3["TXXX:TCMP"]
-    id3.save()
+    # Parche local: ID3v2.3, la versión que leen todos los reproductores
+    id3.save(v2_version=3)
 
 
 # ---------------------------------------------------------------------------
