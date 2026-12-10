@@ -40,6 +40,12 @@ rm -f "$OUT/python/lib/python3.12/EXTERNALLY-MANAGED"
 uv export --project "$ROOT/api" --frozen --no-dev --no-hashes --no-emit-project > build/requirements.txt
 uv pip install --quiet --python "$PY" -r build/requirements.txt pip
 
+# Quita rutas de la máquina de compilación: el .app se publica.
+install_name_tool -id @rpath/libpython3.12.dylib "$OUT/python/lib/libpython3.12.dylib"
+sed -i '' "s#$PYSRC#/install#g" "$OUT"/python/lib/python3.12/_sysconfigdata_*.py
+# Lanzadores de consola con la ruta de compilación en el shebang; la app usa python3 -m.
+for f in "$OUT"/python/bin/*; do if grep -qI "$OUT" "$f"; then rm -f "$f"; fi; done
+
 mkdir -p "$OUT/src"
 cp -R "$ROOT/api/src/onthespot" "$OUT/src/"
 cp -R "$ROOT/ui/dist" "$OUT/ui"
@@ -48,5 +54,5 @@ cp "$ROOT/LICENSE" "$OUT/"
 
 # Precompila: la app no escribe .pyc dentro del .app (rompería el sello de la firma).
 find "$OUT" -name __pycache__ -type d -prune -exec rm -rf {} +
-"$PY" -m compileall -q -j0 "$OUT/python/lib" "$OUT/src" >/dev/null || true
+"$PY" -m compileall -q -j0 -s "$OUT" -p /server "$OUT/python/lib" "$OUT/src" >/dev/null || true
 echo "Servidor montado en $OUT ($(du -sh "$OUT" | cut -f1))"

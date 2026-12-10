@@ -8,7 +8,7 @@ export PATH="/opt/homebrew/opt/rustup/bin:$HOME/.cargo/bin:$PATH"
 (cd "$ROOT/ui" && npm ci --silent && npm run build >/dev/null)
 ./build-server.sh
 npm ci --silent
-npx tauri build --bundles app
+RUSTFLAGS="--remap-path-prefix=$HOME=/build" npx tauri build --bundles app
 
 APP_SRC="src-tauri/target/release/bundle/macos/OnTheSpot.app"
 mkdir -p dist

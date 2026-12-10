@@ -55,10 +55,17 @@ and they fail the same way here.
 
 ## Install
 
-There are no prebuilt downloads. Build the app yourself with
-`desktop/build-app.sh` (see [desktop/README.md](desktop/README.md)).
-
 Requirements: macOS on Apple Silicon (arm64). Intel Macs are not supported.
+
+1. Download `OnTheSpot.dmg` from the
+   [latest release](https://github.com/manucordob4/onthespot-desktop/releases/latest).
+2. Open the dmg and drag **OnTheSpot** to **Applications**.
+3. Open the app. The first launch takes a few seconds while the server starts.
+
+The app is signed with a Developer ID and notarized by Apple, so macOS opens
+it without a Gatekeeper warning.
+
+To build the app yourself, see [desktop/README.md](desktop/README.md).
 
 ## License
 
