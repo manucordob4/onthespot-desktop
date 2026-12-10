@@ -1,0 +1,287 @@
+// OnTheSpot para macOS: arranca el servidor Python interno (Contents/Resources/server)
+// en 127.0.0.1:6768, muestra la interfaz cuando responde y lo detiene al salir.
+
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::{AppHandle, Manager, RunEvent, Url};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+
+const PORT: u16 = 6768;
+
+struct Server(Mutex<Option<Child>>);
+
+fn server_dir(app: &AppHandle) -> PathBuf {
+    app.path().resource_dir().expect("resource_dir").join("server")
+}
+
+fn data_dir(app: &AppHandle) -> PathBuf {
+    app.path().app_data_dir().expect("app_data_dir")
+}
+
+/// El servidor con un entorno mínimo: nada de Homebrew, solo lo que va dentro de la app.
+fn server_command(app: &AppHandle, args: &[&str]) -> Command {
+    let srv = server_dir(app);
+    let mut cmd = Command::new(srv.join("python/bin/python3"));
+    cmd.args(["-I", "-B"]).arg(srv.join("entry.py")).args(args).env_clear();
+    for key in ["HOME", "USER", "LOGNAME", "TMPDIR"] {
+        if let Ok(v) = std::env::var(key) {
+            cmd.env(key, v);
+        }
+    }
+    cmd.env("LANG", "en_US.UTF-8")
+        .env("PATH", format!("{}:/usr/bin:/bin:/usr/sbin:/sbin", srv.join("bin").display()))
+        .env("FFMPEG_PATH", srv.join("bin/ffmpeg"))
+        .env("ONTHESPOTDIR", data_dir(app))
+        .env("ONTHESPOT_PORT", PORT.to_string())
+        .env("ONTHESPOT_WEBUI_DIST", srv.join("ui"))
+        .env("PROTOCOL_BUFFERS_PYTHON_IMPLEMENTATION", "python")
+        .stdin(Stdio::null())
+        // Grupo propio: al pararlo caen también ffmpeg y deno.
+        .process_group(0);
+    cmd
+}
+
+fn log_path(app: &AppHandle) -> PathBuf {
+    data_dir(app).join("server.log")
+}
+
+fn start_server(app: &AppHandle) -> Result<(), String> {
+    fs::create_dir_all(data_dir(app)).map_err(|e| e.to_string())?;
+    if TcpListener::bind(("127.0.0.1", PORT)).is_err() {
+        return Err(format!(
+            "El puerto {PORT} está ocupado por otro programa. Ciérralo y vuelve a abrir OnTheSpot."
+        ));
+    }
+    File::create(log_path(app)).map_err(|e| e.to_string())?;
+    // En modo append: así las líneas que añade la app no se pisan con las del servidor.
+    let log = OpenOptions::new().append(true).open(log_path(app)).map_err(|e| e.to_string())?;
+    let child = server_command(app, &[])
+        .stdout(log.try_clone().map_err(|e| e.to_string())?)
+        .stderr(log)
+        .spawn()
+        .map_err(|e| format!("No se pudo arrancar el servidor: {e}"))?;
+    let state = app.state::<Server>();
+    *state.0.lock().unwrap() = Some(child);
+
+    let addr: SocketAddr = ([127, 0, 0, 1], PORT).into();
+    let deadline = Instant::now() + Duration::from_secs(120);
+    while Instant::now() < deadline {
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(300)).is_ok() {
+            wait_for_accounts(&addr);
+            return Ok(());
+        }
+        if let Some(c) = state.0.lock().unwrap().as_mut() {
+            if let Ok(Some(status)) = c.try_wait() {
+                return Err(format!("El servidor se cerró al arrancar ({status}). Mira server.log."));
+            }
+        }
+        thread::sleep(Duration::from_millis(250));
+    }
+    stop_server(app);
+    Err("El servidor no respondió en 2 minutos. Mira server.log.".into())
+}
+
+/// La interfaz pide las cuentas una sola vez al cargar, y el servidor las inicia en segundo plano.
+/// Esperamos a que estén todas las configuradas (máximo 20 s) para que no aparezcan 0.
+fn wait_for_accounts(addr: &SocketAddr) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if let Ok(mut s) = TcpStream::connect_timeout(addr, Duration::from_millis(500)) {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+            let mut body = String::new();
+            if s.write_all(b"GET /accounts/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_ok()
+                && s.read_to_string(&mut body).is_ok()
+                && body.contains("\"missing_services\":[]")
+            {
+                return;
+            }
+        }
+        thread::sleep(Duration::from_millis(300));
+    }
+}
+
+fn stop_server(app: &AppHandle) {
+    let Some(mut child) = app.state::<Server>().0.lock().unwrap().take() else { return };
+    let pgid = child.id() as libc::pid_t;
+    unsafe { libc::killpg(pgid, libc::SIGTERM) };
+    let deadline = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < deadline {
+        if let Ok(Some(_)) = child.try_wait() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    // También mata a los hijos que queden (ffmpeg, deno) aunque Python ya haya salido.
+    unsafe { libc::killpg(pgid, libc::SIGKILL) };
+    let _ = child.wait();
+}
+
+fn show_loading(app: &AppHandle, msg: &str) {
+    if let Some(w) = app.get_webview_window("main") {
+        let mut url = Url::parse("tauri://localhost/index.html").unwrap();
+        url.query_pairs_mut().append_pair("msg", msg);
+        let _ = w.navigate(url);
+    }
+}
+
+fn show_ui(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.navigate(Url::parse(&format!("http://127.0.0.1:{PORT}/")).unwrap());
+    }
+}
+
+fn alert(app: &AppHandle, kind: MessageDialogKind, msg: &str) {
+    app.dialog().message(msg).title("OnTheSpot").kind(kind).blocking_show();
+}
+
+fn boot(app: AppHandle) {
+    thread::spawn(move || match start_server(&app) {
+        Ok(()) => show_ui(&app),
+        Err(e) => {
+            alert(&app, MessageDialogKind::Error, &e);
+            app.exit(1);
+        }
+    });
+}
+
+fn update_ytdlp(app: AppHandle) {
+    thread::spawn(move || {
+        show_loading(&app, "Actualizando yt-dlp…");
+        stop_server(&app);
+        let out = server_command(&app, &["--update-ytdlp"]).output();
+        let mut summary = String::new();
+        match &out {
+            Ok(o) if o.status.success() => {
+                for line in String::from_utf8_lossy(&o.stdout).lines() {
+                    if line.starts_with("Antes:") || line.starts_with("Después:") || line.starts_with("La app") {
+                        summary.push_str(line);
+                        summary.push('\n');
+                    }
+                }
+            }
+            Ok(_) => summary = "La actualización falló. Se sigue usando la versión anterior. Mira server.log.".into(),
+            Err(e) => summary = format!("No se pudo ejecutar la actualización: {e}"),
+        }
+        show_loading(&app, "Reiniciando el servidor…");
+        let mut started = start_server(&app);
+        if started.is_err() {
+            // Si el yt-dlp nuevo impide arrancar, volvemos al que lleva la app.
+            let _ = fs::remove_dir_all(data_dir(&app).join("pylib"));
+            summary.push_str("\nEl servidor no arrancó con la versión nueva; se vuelve a la incluida en la app.");
+            started = start_server(&app);
+        }
+        // start_server vacía server.log: la salida de la actualización se añade después.
+        if let Ok(mut log) = OpenOptions::new().create(true).append(true).open(log_path(&app)) {
+            if let Ok(o) = &out {
+                let _ = log.write_all(&o.stdout);
+                let _ = log.write_all(&o.stderr);
+            }
+            let _ = writeln!(log, "[app] Resultado de Actualizar yt-dlp:\n{}", summary.trim());
+        }
+        match started {
+            Ok(()) => {
+                show_loading(&app, &summary.trim().replace('\n', " · "));
+                thread::sleep(Duration::from_secs(5));
+                show_ui(&app);
+            }
+            Err(e) => {
+                alert(&app, MessageDialogKind::Error, &e);
+                app.exit(1);
+            }
+        }
+    });
+}
+
+fn open_downloads(app: &AppHandle) {
+    let cfg = data_dir(app).join("otsconfig.json");
+    let path = fs::read_to_string(cfg)
+        .ok()
+        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+        .and_then(|v| v["audio_download_path"].as_str().map(PathBuf::from))
+        .unwrap_or_else(|| app.path().home_dir().unwrap().join("Music/OnTheSpot"));
+    let _ = fs::create_dir_all(&path);
+    let _ = Command::new("/usr/bin/open").arg(path).spawn();
+}
+
+fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let sep = || PredefinedMenuItem::separator(app);
+    let app_menu = Submenu::with_items(
+        app,
+        "OnTheSpot",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, Some("Acerca de OnTheSpot"), None)?,
+            &sep()?,
+            &MenuItem::with_id(app, "downloads", "Abrir carpeta de descargas", true, Some("CmdOrCtrl+Shift+D"))?,
+            &MenuItem::with_id(app, "update", "Actualizar yt-dlp", true, None::<&str>)?,
+            &MenuItem::with_id(app, "log", "Ver registro (server.log)", true, Some("CmdOrCtrl+L"))?,
+            &sep()?,
+            &PredefinedMenuItem::hide(app, Some("Ocultar OnTheSpot"))?,
+            &PredefinedMenuItem::hide_others(app, Some("Ocultar otros"))?,
+            &sep()?,
+            &PredefinedMenuItem::quit(app, Some("Salir de OnTheSpot"))?,
+        ],
+    )?;
+    // Sin este menú no funcionan ⌘C / ⌘V en la ventana (por ejemplo, para pegar enlaces).
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edición",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, Some("Deshacer"))?,
+            &PredefinedMenuItem::redo(app, Some("Rehacer"))?,
+            &sep()?,
+            &PredefinedMenuItem::cut(app, Some("Cortar"))?,
+            &PredefinedMenuItem::copy(app, Some("Copiar"))?,
+            &PredefinedMenuItem::paste(app, Some("Pegar"))?,
+            &PredefinedMenuItem::select_all(app, Some("Seleccionar todo"))?,
+        ],
+    )?;
+    let window_menu = Submenu::with_items(
+        app,
+        "Ventana",
+        true,
+        &[
+            &PredefinedMenuItem::minimize(app, Some("Minimizar"))?,
+            &PredefinedMenuItem::fullscreen(app, Some("Pantalla completa"))?,
+            &PredefinedMenuItem::close_window(app, Some("Cerrar ventana"))?,
+        ],
+    )?;
+    Menu::with_items(app, &[&app_menu, &edit_menu, &window_menu])
+}
+
+fn main() {
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Server(Mutex::new(None)))
+        .menu(build_menu)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "downloads" => open_downloads(app),
+            "update" => update_ytdlp(app.clone()),
+            "log" => {
+                let _ = Command::new("/usr/bin/open").args(["-a", "Console"]).arg(log_path(app)).spawn();
+            }
+            _ => {}
+        })
+        .setup(|app| {
+            boot(app.handle().clone());
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("error al crear la app");
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event {
+            stop_server(app);
+        }
+    });
+}

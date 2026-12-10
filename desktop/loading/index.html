@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<title>OnTheSpot</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; height: 100vh; display: grid; place-items: center;
+         font: 15px -apple-system, BlinkMacSystemFont, sans-serif; background: Canvas; color: CanvasText; }
+  .box { text-align: center; }
+  .spin { width: 32px; height: 32px; margin: 0 auto 16px; border-radius: 50%;
+          border: 3px solid color-mix(in srgb, CanvasText 15%, transparent); border-top-color: CanvasText;
+          animation: r 0.9s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 3s; } }
+</style>
+</head>
+<body>
+<div class="box" role="status" aria-live="polite">
+  <div class="spin" aria-hidden="true"></div>
+  <div id="msg">Arrancando OnTheSpot…</div>
+</div>
+<script>
+  const m = new URLSearchParams(location.search).get("msg");
+  if (m) document.getElementById("msg").textContent = m;
+</script>
+</body>
+</html>
