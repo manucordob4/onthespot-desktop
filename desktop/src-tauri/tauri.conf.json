@@ -7,24 +7,20 @@
     "frontendDist": "../loading"
   },
   "app": {
-    "windows": [
-      {
-        "label": "main",
-        "title": "OnTheSpot",
-        "width": 1280,
-        "height": 820,
-        "minWidth": 800,
-        "minHeight": 560
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }
   },
   "bundle": {
     "active": true,
-    "targets": ["app"],
-    "icon": ["icons/icon.png", "icons/icon.icns"],
+    "targets": [
+      "app"
+    ],
+    "icon": [
+      "icons/icon.png",
+      "icons/icon.icns"
+    ],
     "category": "Music",
     "copyright": "OnTheSpot: GPL-2.0"
   }

@@ -7,17 +7,22 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::{AppHandle, Manager, RunEvent, Url};
+use tauri::webview::NewWindowResponse;
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 
 const PORT: u16 = 6768;
 
 struct Server(Mutex<Option<Child>>);
+
+/// Arranque o actualización en curso: el menú «Actualizar yt-dlp» no hace nada mientras tanto.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 fn server_dir(app: &AppHandle) -> PathBuf {
     app.path().resource_dir().expect("resource_dir").join("server")
@@ -91,22 +96,32 @@ fn start_server(app: &AppHandle) -> Result<(), String> {
 }
 
 /// La interfaz pide las cuentas una sola vez al cargar, y el servidor las inicia en segundo plano.
-/// Esperamos a que estén todas las configuradas (máximo 20 s) para que no aparezcan 0.
+/// Esperamos a que estén todas, o a que el número deje de crecer 3 s (una cuenta que falla), máximo 20 s.
 fn wait_for_accounts(addr: &SocketAddr) {
     let deadline = Instant::now() + Duration::from_secs(20);
+    let (mut last, mut since) = (-1i64, Instant::now());
     while Instant::now() < deadline {
-        if let Ok(mut s) = TcpStream::connect_timeout(addr, Duration::from_millis(500)) {
-            let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
-            let mut body = String::new();
-            if s.write_all(b"GET /accounts/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").is_ok()
-                && s.read_to_string(&mut body).is_ok()
-                && body.contains("\"missing_services\":[]")
-            {
+        if let Some(h) = account_health(addr) {
+            let done = h["missing_services"].as_array().is_some_and(|m| m.is_empty());
+            let n = h["authenticated_accounts"].as_i64().unwrap_or(0);
+            if n != last {
+                (last, since) = (n, Instant::now());
+            }
+            if done || (n > 0 && since.elapsed() >= Duration::from_secs(3)) {
                 return;
             }
         }
         thread::sleep(Duration::from_millis(300));
     }
+}
+
+fn account_health(addr: &SocketAddr) -> Option<serde_json::Value> {
+    let mut s = TcpStream::connect_timeout(addr, Duration::from_millis(500)).ok()?;
+    s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
+    s.write_all(b"GET /accounts/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").ok()?;
+    let mut resp = String::new();
+    s.read_to_string(&mut resp).ok()?;
+    serde_json::from_str(resp.split_once("\r\n\r\n")?.1).ok()
 }
 
 fn stop_server(app: &AppHandle) {
@@ -144,8 +159,12 @@ fn alert(app: &AppHandle, kind: MessageDialogKind, msg: &str) {
 }
 
 fn boot(app: AppHandle) {
+    BUSY.store(true, Ordering::SeqCst);
     thread::spawn(move || match start_server(&app) {
-        Ok(()) => show_ui(&app),
+        Ok(()) => {
+            show_ui(&app);
+            BUSY.store(false, Ordering::SeqCst);
+        }
         Err(e) => {
             alert(&app, MessageDialogKind::Error, &e);
             app.exit(1);
@@ -154,6 +173,9 @@ fn boot(app: AppHandle) {
 }
 
 fn update_ytdlp(app: AppHandle) {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
     thread::spawn(move || {
         show_loading(&app, "Actualizando yt-dlp…");
         stop_server(&app);
@@ -172,8 +194,9 @@ fn update_ytdlp(app: AppHandle) {
             Err(e) => summary = format!("No se pudo ejecutar la actualización: {e}"),
         }
         show_loading(&app, "Reiniciando el servidor…");
+        let updated = matches!(&out, Ok(o) if o.status.success());
         let mut started = start_server(&app);
-        if started.is_err() {
+        if updated && started.is_err() && data_dir(&app).join("pylib").exists() {
             // Si el yt-dlp nuevo impide arrancar, volvemos al que lleva la app.
             let _ = fs::remove_dir_all(data_dir(&app).join("pylib"));
             summary.push_str("\nEl servidor no arrancó con la versión nueva; se vuelve a la incluida en la app.");
@@ -192,6 +215,7 @@ fn update_ytdlp(app: AppHandle) {
                 show_loading(&app, &summary.trim().replace('\n', " · "));
                 thread::sleep(Duration::from_secs(5));
                 show_ui(&app);
+                BUSY.store(false, Ordering::SeqCst);
             }
             Err(e) => {
                 alert(&app, MessageDialogKind::Error, &e);
@@ -273,6 +297,18 @@ fn main() {
             _ => {}
         })
         .setup(|app| {
+            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+                .title("OnTheSpot")
+                .inner_size(1280.0, 820.0)
+                .min_inner_size(800.0, 560.0)
+                // Enlaces con target="_blank" o window.open: al navegador del sistema.
+                .on_new_window(|url, _| {
+                    if matches!(url.scheme(), "http" | "https") {
+                        let _ = Command::new("/usr/bin/open").arg(url.as_str()).spawn();
+                    }
+                    NewWindowResponse::Deny
+                })
+                .build()?;
             boot(app.handle().clone());
             Ok(())
         })
