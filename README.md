@@ -55,7 +55,8 @@ and they fail the same way here.
 
 ## Install
 
-Requirements: macOS on Apple Silicon (arm64). Intel Macs are not supported.
+Requirements: macOS 12 Monterey or later on Apple Silicon (arm64). Intel Macs
+are not supported.
 
 1. Download `OnTheSpot.dmg` from the
    [latest release](https://github.com/manucordob4/onthespot-desktop/releases/latest).
