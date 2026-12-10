@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- deno (V8) compila JavaScript en tiempo de ejecución. -->
+    <key>com.apple.security.cs.allow-jit</key>
+    <true/>
+    <!-- Python usa cffi/ctypes (cryptography, librespot), que crean código ejecutable en memoria. -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
+</dict>
+</plist>

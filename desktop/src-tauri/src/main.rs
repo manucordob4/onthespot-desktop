@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::webview::NewWindowResponse;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder};
-use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const PORT: u16 = 6768;
 
@@ -101,7 +101,7 @@ fn wait_for_accounts(addr: &SocketAddr) {
     let deadline = Instant::now() + Duration::from_secs(20);
     let (mut last, mut since) = (-1i64, Instant::now());
     while Instant::now() < deadline {
-        if let Some(h) = account_health(addr) {
+        if let Some(h) = http_get_json(addr, "/accounts/health") {
             let done = h["missing_services"].as_array().is_some_and(|m| m.is_empty());
             let n = h["authenticated_accounts"].as_i64().unwrap_or(0);
             if n != last {
@@ -115,10 +115,10 @@ fn wait_for_accounts(addr: &SocketAddr) {
     }
 }
 
-fn account_health(addr: &SocketAddr) -> Option<serde_json::Value> {
+fn http_get_json(addr: &SocketAddr, path: &str) -> Option<serde_json::Value> {
     let mut s = TcpStream::connect_timeout(addr, Duration::from_millis(500)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(2))).ok()?;
-    s.write_all(b"GET /accounts/health HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").ok()?;
+    s.write_all(format!("GET {path} HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n").as_bytes()).ok()?;
     let mut resp = String::new();
     s.read_to_string(&mut resp).ok()?;
     serde_json::from_str(resp.split_once("\r\n\r\n")?.1).ok()
@@ -154,8 +154,41 @@ fn show_ui(app: &AppHandle) {
     }
 }
 
+fn dialog(app: &AppHandle, kind: MessageDialogKind, msg: &str) -> tauri_plugin_dialog::MessageDialogBuilder<tauri::Wry> {
+    let d = app.dialog().message(msg).title("OnTheSpot").kind(kind);
+    // Pegado a la ventana (hoja): sin ventana padre, el aviso no aparecía con la interfaz cargada.
+    match app.get_webview_window("main") {
+        Some(w) => d.parent(&w),
+        None => d,
+    }
+}
+
 fn alert(app: &AppHandle, kind: MessageDialogKind, msg: &str) {
-    app.dialog().message(msg).title("OnTheSpot").kind(kind).blocking_show();
+    dialog(app, kind, msg).blocking_show();
+}
+
+/// Reiniciar el servidor corta las descargas en curso: si hay alguna, pregunta antes.
+fn confirm_restart(app: &AppHandle, action: &str) -> bool {
+    let addr: SocketAddr = ([127, 0, 0, 1], PORT).into();
+    let active = http_get_json(&addr, "/queue/downloads/state")
+        .and_then(|v| v["active"].as_i64())
+        .unwrap_or(0);
+    active == 0
+        || dialog(
+            app,
+            MessageDialogKind::Warning,
+            &format!("Hay {active} descarga(s) en curso. {action} reinicia el servidor y las corta; luego puedes reintentarlas desde la cola."),
+        )
+        .buttons(MessageDialogButtons::OkCancelCustom(action.into(), "Cancelar".into()))
+        .blocking_show()
+}
+
+/// Versión de yt-dlp que el servidor cargó (la escribe entry.py al arrancar).
+fn loaded_ytdlp(app: &AppHandle) -> String {
+    fs::read_to_string(log_path(app))
+        .ok()
+        .and_then(|l| l.lines().find(|x| x.starts_with("yt-dlp ")).map(|x| x.split(" desde ").next().unwrap_or(x).to_string()))
+        .unwrap_or_default()
 }
 
 fn boot(app: AppHandle) {
@@ -177,6 +210,10 @@ fn update_ytdlp(app: AppHandle) {
         return;
     }
     thread::spawn(move || {
+        if !confirm_restart(&app, "Actualizar yt-dlp") {
+            BUSY.store(false, Ordering::SeqCst);
+            return;
+        }
         show_loading(&app, "Actualizando yt-dlp…");
         stop_server(&app);
         let out = server_command(&app, &["--update-ytdlp"]).output();
@@ -210,18 +247,47 @@ fn update_ytdlp(app: AppHandle) {
             }
             let _ = writeln!(log, "[app] Resultado de Actualizar yt-dlp:\n{}", summary.trim());
         }
-        match started {
-            Ok(()) => {
-                show_loading(&app, &summary.trim().replace('\n', " · "));
-                thread::sleep(Duration::from_secs(5));
-                show_ui(&app);
-                BUSY.store(false, Ordering::SeqCst);
-            }
-            Err(e) => {
-                alert(&app, MessageDialogKind::Error, &e);
-                app.exit(1);
-            }
+        finish_restart(&app, started, summary.trim());
+    });
+}
+
+fn finish_restart(app: &AppHandle, started: Result<(), String>, summary: &str) {
+    match started {
+        Ok(()) => {
+            show_ui(app);
+            alert(app, MessageDialogKind::Info, summary);
+            BUSY.store(false, Ordering::SeqCst);
         }
+        Err(e) => {
+            alert(app, MessageDialogKind::Error, &e);
+            app.exit(1);
+        }
+    }
+}
+
+/// Borra pylib: el servidor vuelve a usar el yt-dlp que lleva la app.
+fn revert_ytdlp(app: AppHandle) {
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    thread::spawn(move || {
+        let pylib = data_dir(&app).join("pylib");
+        if !pylib.exists() {
+            alert(&app, MessageDialogKind::Info, &format!("Ya usas el yt-dlp incluido en la app ({}).", loaded_ytdlp(&app)));
+            BUSY.store(false, Ordering::SeqCst);
+            return;
+        }
+        if !confirm_restart(&app, "Volver al yt-dlp incluido") {
+            BUSY.store(false, Ordering::SeqCst);
+            return;
+        }
+        let before = loaded_ytdlp(&app);
+        show_loading(&app, "Volviendo al yt-dlp incluido…");
+        stop_server(&app);
+        let _ = fs::remove_dir_all(&pylib);
+        let started = start_server(&app);
+        let summary = format!("Antes: {before}\nAhora: {} (incluido en la app)", loaded_ytdlp(&app));
+        finish_restart(&app, started, &summary);
     });
 }
 
@@ -247,6 +313,7 @@ fn build_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &sep()?,
             &MenuItem::with_id(app, "downloads", "Abrir carpeta de descargas", true, Some("CmdOrCtrl+Shift+D"))?,
             &MenuItem::with_id(app, "update", "Actualizar yt-dlp", true, None::<&str>)?,
+            &MenuItem::with_id(app, "revert", "Volver al yt-dlp incluido", true, None::<&str>)?,
             &MenuItem::with_id(app, "log", "Ver registro (server.log)", true, Some("CmdOrCtrl+L"))?,
             &sep()?,
             &PredefinedMenuItem::hide(app, Some("Ocultar OnTheSpot"))?,
@@ -291,6 +358,7 @@ fn main() {
         .on_menu_event(|app, event| match event.id().as_ref() {
             "downloads" => open_downloads(app),
             "update" => update_ytdlp(app.clone()),
+            "revert" => revert_ytdlp(app.clone()),
             "log" => {
                 let _ = Command::new("/usr/bin/open").args(["-a", "Console"]).arg(log_path(app)).spawn();
             }
