@@ -22,6 +22,9 @@
       "icons/icon.icns"
     ],
     "category": "Music",
-    "copyright": "OnTheSpot: GPL-2.0"
+    "copyright": "OnTheSpot: GPL-2.0",
+    "macOS": {
+      "minimumSystemVersion": "12.0"
+    }
   }
 }
