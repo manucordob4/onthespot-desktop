@@ -1,3 +1,83 @@
+# OnTheSpot Desktop
+
+> [!IMPORTANT]
+> **This is an unofficial fork.** It is not made, reviewed, or supported by
+> the OnTheSpot maintainers. For the official project, releases, and support,
+> go to [ots-downloader/onthespot](https://github.com/ots-downloader/onthespot).
+> Please do not report problems with this fork upstream.
+
+OnTheSpot Desktop packages [OnTheSpot](https://github.com/ots-downloader/onthespot)
+v2.0.5 as a self-contained native app for **macOS on Apple Silicon**.
+
+## Why this fork exists
+
+OnTheSpot v2 is a web application: a FastAPI server that also serves the Web
+UI. Upstream runs it with Docker or with a local Python setup, and you open it
+in a browser. This fork exists to run it as a normal Mac app instead:
+
+- **No Docker, Python, ffmpeg, or deno to install.** The app contains its own
+  Python 3.12, all Python dependencies, ffmpeg 9.1, and deno.
+- **One window, one process tree.** The app starts the server on
+  `127.0.0.1:6768` and stops it when you quit, so no server is left running in
+  the background.
+- **yt-dlp updates without a rebuild.** YouTube changes often. The app menu
+  installs the latest yt-dlp, and can go back to the bundled version.
+- **YouTube Music fixes** that the author needed for MP3 libraries (see below).
+
+It is a personal project, published so that the source is available under the
+GPL. It is not meant to compete with or replace upstream.
+
+## What is different from upstream
+
+Base: upstream tag `v2.0.5` (commit `bfc012a`).
+
+1. **`desktop/` (new).** The Tauri v2 shell, the scripts that build the
+   self-contained server, and the app's first-run settings. See
+   [desktop/README.md](desktop/README.md) for details and build steps.
+2. **YouTube Music patch** (small changes in `api/src/onthespot/`):
+   - Use the real track artist and title from YouTube Music, not the channel
+     name.
+   - Treat `OLAK5uy_` playlists as albums, with track total and disc number
+     in the tags.
+   - Prefer the original AAC (m4a) stream, and let yt-dlp choose its default
+     player clients.
+   - Fix a type mismatch that re-encoded every file even at the target
+     bitrate.
+   - Crop the 16:9 YouTube thumbnail to the square cover in the middle, and
+     save it as a baseline JPEG (quality 95).
+   - Write ID3v2.3 tags, which more players can read.
+   - Update yt-dlp to 2026.12.6 and yt-dlp-ejs to 0.9.0 in `api/uv.lock`.
+
+Nothing else in upstream code changes. This fork does not touch Spotify
+support. Spotify downloads currently fail upstream with "Audio key error"
+([ots-downloader/onthespot#423](https://github.com/ots-downloader/onthespot/issues/423)),
+and they fail the same way here.
+
+## Install
+
+There are no prebuilt downloads. Build the app yourself with
+`desktop/build-app.sh` (see [desktop/README.md](desktop/README.md)).
+
+Requirements: macOS on Apple Silicon (arm64). Intel Macs are not supported.
+
+## License
+
+Same as upstream: [GPL-2.0](LICENSE). The app also contains third-party
+binaries under their own licenses (ffmpeg is GPL, deno is MIT, Python is under
+the PSF license). [desktop/README.md](desktop/README.md) lists each one with
+its source.
+
+All credit for OnTheSpot goes to its
+[authors and contributors](https://github.com/ots-downloader/onthespot/graphs/contributors).
+
+---
+
+## Upstream README
+
+The text below is the upstream README for v2.0.5, unchanged. Its Docker
+instructions, links, and support channels are for the official project, not
+for this fork.
+
 <div align="center">
 
 <div style="text-align: center;">
